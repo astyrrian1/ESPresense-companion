@@ -213,7 +213,8 @@ public class MultiFloorMultilateralizer : ILocate
             floors = SpatialUtils.FindNearestFloors(scenario.Location, allFloors);
         if (floors.Count == 0)
             floors = SpatialUtils.FindFloorsAt(scenario.Location.Z, allFloors);
-        var room = floors.SelectMany(a => a.Rooms.Values).FirstOrDefault(a => a.Polygon?.EnclosesPoint(scenario.Location.ToPoint2D()) ?? false);
+        var snapDistance = floors.FirstOrDefault()?.RoomSnapDistance ?? 0;
+        var room = SpatialUtils.FindRoomNearest(scenario.Location, floors.SelectMany(a => a.Rooms.Values), snapDistance);
         if (scenario.Room != room) scenario.Room = room;
         scenario.Floor = room?.Floor ?? floors.FirstOrDefault();
         _logger.LogDebug("New location {Device} {Room}@{Location}", _device, _device.Room?.Name ?? "Unknown", scenario.Location);
