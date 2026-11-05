@@ -8,7 +8,7 @@ namespace ESPresense.Services;
 /// <param name="Solved">Whether the position fed to the device filter came from a fit. The winning room scenario can differ.</param>
 public sealed record FusionResult(Scenario? Best, int Moved, bool Solved);
 
-/// <summary>Fuses eligible scenarios into one answer. Behavior and rationale: specs/fusion.md.</summary>
+/// <summary>Fuses eligible scenarios into one answer and applies <see cref="LocationHold"/>. Behavior and rationale: specs/fusion.md.</summary>
 public static class ScenarioFusion
 {
     public static FusionResult Update(Device device, ConfigFiltering filtering, DateTime now)
@@ -28,12 +28,16 @@ public static class ScenarioFusion
         var eligible = candidates.ToHashSet();
         var moved = located.Count(s => s.Moved && eligible.Contains(s.Scenario));
 
+        // Only a fix found on this pass: a scenario stays Current while one node still hears the device, and
+        // feeding its old fit again would count it twice and keep the filter from starting over after a gap.
         var kalmanSource = candidates
+            .Where(s => s.FitAt >= now)
             .OrderByDescending(s => s.Confidence)
             .FirstOrDefault();
 
+        // The raw fit: the scenario's Location is already Kalman-smoothed, and smoothing it twice doubles the lag
         if (kalmanSource != null)
-            device.UpdateLocation(kalmanSource.Location);
+            device.UpdateLocation(kalmanSource.Fit);
 
         // Predicted location from the updated Kalman filter (x̂ₖ|ₖ⁻¹)
         var (predictedLocation, _) = device.KalmanFilter.GetPrediction();
@@ -85,6 +89,12 @@ public static class ScenarioFusion
             .FirstOrDefault();
 
         device.BestScenario = best;
+        // Hold the reported floor and room until a challenger earns the switch; away starts over
+        if (best != null && !device.IsAnchored)
+            device.Hold.Update(best.Floor, best.Room, best.Location, now, filtering);
+        else
+            device.Hold.Reset();
+
         return new FusionResult(best, moved, kalmanSource is { Confidence: > 0, Trace.Outcome: LocatorOutcome.Solved });
     }
 }

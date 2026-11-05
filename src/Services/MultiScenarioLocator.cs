@@ -25,6 +25,8 @@ public class MultiScenarioLocator(DeviceTracker dl,
     internal async Task ProcessDevice(Device device, CancellationToken ct = default)
     {
         var config = state.Config;
+        if (device.IsAnchored)
+            device.Hold.Reset();
         var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow);
         var report = DeviceReport.From(device, fusion, config?.Gps);
         var reported = publisher.Reported(device);
