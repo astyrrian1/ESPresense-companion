@@ -39,7 +39,7 @@ public class MultiFloorMultilateralizer : ILocate
 
         double Error(IList<double> x, DeviceToNode dn) => (new Point3D(x[0], x[1], x[2]).DistanceTo(dn.Node!.Location)*x[3]) - dn.Distance;
         var nodes = scenario.TakeReadings(_device).OrderBy(a => a.Distance).ToArray();
-        var (weights, weightSum) = WeightingFactory.ComputeWeights(_weighting, nodes);
+        var (weights, weightSum) = ComputePrecisionWeights(_weighting, nodes);
 
         var floorBoxes = SnapshotFloorBoxes(_state.Floors.Values);
 
@@ -100,12 +100,11 @@ public class MultiFloorMultilateralizer : ILocate
                     guess.Z,
                     initScale
                 });
-
                 MinimizationResult? result = null;
                 Exception? primaryEx = null;
                 try
                 {
-                    result = solver.FindMinimum(obj, init);
+                    result = solver.FindMinimum(obj.Fork(), init);
                 }
                 catch (Exception ex) when (ex is not ReadingsSupersededException)
                 {
@@ -131,7 +130,7 @@ public class MultiFloorMultilateralizer : ILocate
                     });
                     try
                     {
-                        var altResult = solver.FindMinimum(obj, altInit);
+                        var altResult = solver.FindMinimum(obj.Fork(), altInit);
                         if (IsValidResult(altResult) &&
                             (result == null || !IsValidResult(result) ||
                              altResult.FunctionInfoAtMinimum.Value < result.FunctionInfoAtMinimum.Value))
@@ -147,6 +146,40 @@ public class MultiFloorMultilateralizer : ILocate
 
                 if (result == null || !IsValidResult(result))
                     throw primaryEx ?? new InvalidOperationException("MultiFloor solver returned non-finite location.");
+
+                // A close node constrains a sphere, with positions both above and below it. The
+                // first simplex can settle on the wrong side even with exact ranges; let the other
+                // nodes compare that fit with its vertical reflection before choosing the position.
+                var reflectedZ = 2 * pos[0].Z - result.MinimizingPoint[2];
+                if (nodes.Length >= 4 && result.FunctionInfoAtMinimum.Value > 1e-7 &&
+                    Math.Abs(reflectedZ - result.MinimizingPoint[2]) > 0.1)
+                {
+                    var reflectedPos = ClampToFloorVolumes(
+                        new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], reflectedZ),
+                        floorBoxes);
+                    var reflected = Vector<double>.Build.Dense(new double[]
+                    {
+                        reflectedPos.X,
+                        reflectedPos.Y,
+                        reflectedPos.Z,
+                        floorBoxes.Count > 0 ? Math.Clamp(result.MinimizingPoint[3], 0.5, 1.5) : result.MinimizingPoint[3]
+                    });
+                    try
+                    {
+                        // MathNet objectives hold mutable evaluation state; a retry must not change
+                        // the first result's recorded point or score while we compare the two.
+                        var alternative = solver.FindMinimum(obj.Fork(), reflected);
+                        if (IsValidResult(alternative) &&
+                            alternative.FunctionInfoAtMinimum.Value < result.FunctionInfoAtMinimum.Value)
+                        {
+                            result = alternative;
+                        }
+                    }
+                    catch (Exception ex) when (ex is not ReadingsSupersededException)
+                    {
+                        // Keep the completed first fit if the alternative does not converge.
+                    }
+                }
 
                 var solvedPos = new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], result.MinimizingPoint[2]);
                 var solvedScale = result.MinimizingPoint[3];
@@ -219,6 +252,60 @@ public class MultiFloorMultilateralizer : ILocate
         scenario.Floor = room?.Floor ?? floors.FirstOrDefault();
         _logger.LogDebug("New location {Device} {Room}@{Location}", _device, _device.Room?.Name ?? "Unknown", scenario.Location);
         return true;
+    }
+
+    private static (double[] Weights, double WeightSum) ComputePrecisionWeights(IWeighting weighting, DeviceToNode[] nodes)
+    {
+        var weights = new double[nodes.Length];
+        var sum = 0.0;
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var dn = nodes[i];
+            if (!double.IsFinite(dn.Distance))
+                continue;
+
+            var w = weighting.Get(i, nodes.Length, dn.Distance) * RangePrecision(dn);
+            if (double.IsFinite(w) && w > 0)
+            {
+                weights[i] = w;
+                sum += w;
+            }
+        }
+
+        if (!(sum > 0) || !double.IsFinite(sum))
+        {
+            sum = 0.0;
+            for (var i = 0; i < nodes.Length; i++)
+            {
+                if (double.IsFinite(nodes[i].Distance))
+                {
+                    var w = RangePrecision(nodes[i]);
+                    weights[i] = w;
+                    sum += w;
+                }
+                else
+                {
+                    weights[i] = 0.0;
+                }
+            }
+
+            if (!(sum > 0) || !double.IsFinite(sum))
+                sum = 1.0;
+        }
+
+        return (weights, sum);
+    }
+
+    private static double RangePrecision(DeviceToNode reading)
+    {
+        // RSSI-derived range error grows with range. Rank alone gives a one-metre reading nearly
+        // the same influence as a much longer one, letting several distant nodes overwhelm it.
+        // Use relative-range precision, with reported variance reducing unstable readings further.
+        var variance = reading.DistVar is { } v && double.IsFinite(v) && v > 0 ? v : 0;
+
+        // A one-square-metre floor caps precision for sub-metre, zero-variance or missing-variance
+        // readings: a steady signal can still have calibration error, so it must not pin the fit.
+        return 1 / Math.Max(1, reading.Distance * reading.Distance + variance);
     }
 
     private readonly record struct FloorBox(
