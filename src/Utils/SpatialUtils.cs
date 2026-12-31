@@ -34,6 +34,103 @@ public static class SpatialUtils
     }
 
     /// <summary>
+    /// Finds all floors whose 3D bounding box contains the given location, ordered deterministically
+    /// by lower Z bound ascending then floor ID.
+    /// </summary>
+    public static List<Floor> FindFloorsContaining(Point3D location, IEnumerable<Floor> floors)
+    {
+        var containing = new List<(Floor Floor, double MinZ)>();
+        foreach (var floor in floors)
+        {
+            if (!TryGetBounds(floor, out var minX, out var maxX, out var minY, out var maxY, out var minZ, out var maxZ))
+                continue;
+
+            if (location.X >= minX && location.X <= maxX &&
+                location.Y >= minY && location.Y <= maxY &&
+                location.Z >= minZ && location.Z <= maxZ)
+            {
+                containing.Add((floor, minZ));
+            }
+        }
+
+        return containing
+            .OrderBy(f => f.MinZ)
+            .ThenBy(f => f.Floor.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(f => f.Floor)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Finds the floor(s) closest in 3D Euclidean distance to the given location based on their
+    /// 3D bounding boxes, ordered deterministically by lower Z bound ascending then floor ID.
+    /// </summary>
+    public static List<Floor> FindNearestFloors(Point3D location, IEnumerable<Floor> floors)
+    {
+        const double tieEpsilon = 1e-9;
+        var bestDist = double.MaxValue;
+        var nearest = new List<(Floor Floor, double MinZ)>();
+
+        foreach (var floor in floors)
+        {
+            if (!TryGetBounds(floor, out var minX, out var maxX, out var minY, out var maxY, out var minZ, out var maxZ))
+                continue;
+
+            var dx = location.X < minX ? minX - location.X : (location.X > maxX ? location.X - maxX : 0.0);
+            var dy = location.Y < minY ? minY - location.Y : (location.Y > maxY ? location.Y - maxY : 0.0);
+            var dz = location.Z < minZ ? minZ - location.Z : (location.Z > maxZ ? location.Z - maxZ : 0.0);
+            var dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+
+            if (dist < bestDist - tieEpsilon)
+            {
+                bestDist = dist;
+                nearest.Clear();
+                nearest.Add((floor, minZ));
+            }
+            else if (Math.Abs(dist - bestDist) <= tieEpsilon)
+            {
+                nearest.Add((floor, minZ));
+            }
+        }
+
+        return nearest
+            .OrderBy(f => f.MinZ)
+            .ThenBy(f => f.Floor.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(f => f.Floor)
+            .ToList();
+    }
+
+    private static bool TryGetBounds(
+        Floor floor,
+        out double minX, out double maxX,
+        out double minY, out double maxY,
+        out double minZ, out double maxZ)
+    {
+        var bounds = floor.Bounds;
+        if (bounds is not { Length: >= 2 })
+        {
+            minX = maxX = minY = maxY = minZ = maxZ = 0;
+            return false;
+        }
+
+        var a = bounds[0];
+        var b = bounds[1];
+        if (!double.IsFinite(a.X) || !double.IsFinite(a.Y) || !double.IsFinite(a.Z) ||
+            !double.IsFinite(b.X) || !double.IsFinite(b.Y) || !double.IsFinite(b.Z))
+        {
+            minX = maxX = minY = maxY = minZ = maxZ = 0;
+            return false;
+        }
+
+        minX = Math.Min(a.X, b.X);
+        maxX = Math.Max(a.X, b.X);
+        minY = Math.Min(a.Y, b.Y);
+        maxY = Math.Max(a.Y, b.Y);
+        minZ = Math.Min(a.Z, b.Z);
+        maxZ = Math.Max(a.Z, b.Z);
+        return true;
+    }
+
+    /// <summary>
     /// Finds the floors whose z-range contains z, falling back to the floor nearest in z
     /// </summary>
     public static List<Floor> FindFloorsAt(double z, IEnumerable<Floor> floors)

@@ -81,10 +81,11 @@ locators:
     floors: ["first", "second"]
     weighting:
       # Node weighting algorithm for Nelder-Mead
-      # Options: equal, linear, gaussian, exponential
+      # Options: equal, linear, gaussian, distance_gaussian, exponential
       algorithm: gaussian
       props:
-        # gaussian: sigma controls spread (higher = flatter weights, default: 0.3)
+        # gaussian: sigma controls rank spread (higher = flatter weights, default: 0.3)
+        # distance_gaussian: sigma is physical distance in meters (default: 3.0)
         sigma: 0.30
         # exponential: lambda controls decay (higher = steeper decay, default: 1.5)
         # lambda: 1.5
@@ -94,7 +95,7 @@ locators:
     floors: ["first", "second"]
     weighting:
       # Node weighting algorithm for BFGS
-      # Options: equal, linear, gaussian, exponential
+      # Options: equal, linear, gaussian, distance_gaussian, exponential
       algorithm: gaussian
       props:
         sigma: 0.30
@@ -104,7 +105,7 @@ locators:
     floors: ["first", "second"]
     weighting:
       # Node weighting algorithm for MLE
-      # Options: equal, linear, gaussian, exponential
+      # Options: equal, linear, gaussian, distance_gaussian, exponential
       algorithm: gaussian
       props:
         sigma: 0.30
@@ -113,10 +114,11 @@ locators:
     enabled: true
     weighting:
       # Node weighting algorithm for MultiFloor (cross-floor localization)
-      # Options: equal, linear, gaussian, exponential
+      # Options: equal, linear, gaussian, distance_gaussian, exponential
       algorithm: gaussian
       props:
         # Too low (0.10) leans on the nearest few nodes and pulls upstairs devices downstairs
+        # For algorithm: distance_gaussian, sigma is in meters (default: 3.0)
         sigma: 0.25
 
   nearest_node:

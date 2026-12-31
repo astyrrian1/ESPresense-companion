@@ -4,7 +4,7 @@ Fusion chooses one location scenario for a device. Presence answers whether a no
 still hears the device; a position answers where it is. Keep these separate so a
 device with too few readings for a position does not appear to have left home.
 
-## Multi-floor reading count
+## Multi-floor reading count, bounds, and weighting
 
 Attempt a `multi_floor` position solve only with at least four current readings.
 With fewer readings, refresh `LastHit`, `Minimum`, and `Fixes` from the readings,
@@ -15,6 +15,27 @@ Three ranges can leave two positions mirrored through the nodes' plane. A
 numerical solver returning a point does not remove that ambiguity. Four readings
 are the minimum count for this unconstrained 3D solve; they do not guarantee good
 geometry or accurate distances.
+
+When configured floors provide 3D bounds, constrain the `multi_floor` objective to
+the union of those floor volumes (plus scale within `[0.5, 1.5]`) and clamp the
+resulting fit to the nearest floor volume. Penalizing distance outside the union
+of floor boxes prevents solves from drifting underground (`z < 0`) or floating to
+second-floor height above a single-story wing (for example, a ground-floor media
+room extending past the second floor's horizontal bounds). When assigning the
+floor, prefer a floor whose full 3D bounds contain the solved point before falling
+back to z-only floor lookup.
+
+When a previous `multi_floor` position is far from the closest current nodes (or
+sits on a different floor than the closest node), also evaluate a second simplex
+seeded from the closest readings so a prior glitch cannot trap the solver in the
+wrong vertical mirror basin. Keep whichever solve reaches the lower objective.
+
+Support physical-distance Gaussian weighting (`algorithm: distance_gaussian`,
+configurable `sigma` in meters, default `3.0`: `exp(-0.5 * (d / sigma)^2)`) in
+addition to rank-index weightings. Rank-index weighting (`index / (total - 1)`)
+reshuffles every remaining node's weight whenever a weak distant node enters or
+expires; physical-distance weighting keeps each close node's weight invariant when
+distant readings time out.
 
 Use reading count to trigger fallback, rather than a poor-fit confidence threshold.
 The error, correlation, and coverage score is a heuristic, not calibrated position
@@ -94,14 +115,17 @@ cold start must not seed the filter with the default origin and pull the first r
 positions toward a point never measured.
 Motion consistency weights eligible confidence before probability smoothing.
 The Kalman measurement noise starts from configuration and increases for implausible
-movement. Reported room and floor come from the selected scenario, while device
-coordinates pass through the device Kalman filter.
+movement. Apply the configured `filtering` Kalman settings (`process_noise`,
+`measurement_noise`, `max_velocity`) to both each device's Kalman filter and each
+scenario's Kalman filter on creation and config reload, so reported room/floor
+assignment and device coordinates smooth under the same filter configuration
+instead of diverging across a hardcoded scenario default (`0.1`) and a configured
+device filter.
 
 Confidence is not measurement covariance. Weighting fixes by their total inaccuracy
 requires calibrated positional uncertainty that accounts for ranging error and node
-geometry. Coordinate smoothing alone does not smooth room transitions, because
-room assignment comes from the selected scenario. Keep these distinctions when
-changing filtering or introducing quality-based fallback.
+geometry. Keep these distinctions when changing filtering or introducing
+quality-based fallback.
 
 ## Room assignment
 
@@ -124,7 +148,15 @@ of unused fallback measurements and movement.
 [NearestNodeTests](../tests/ESPresense.Companion.Tests/Locators/NearestNodeTests.cs)
 checks reading timestamps, expiry, and distance rejection.
 [MultiFloorMultilateralizerTests](../tests/ESPresense.Companion.Tests/Locators/MultiFloorMultilateralizerTests.cs)
-checks that zero to three readings preserve placement without producing a new fix.
+checks that zero to three readings preserve placement without producing a new fix,
+that `multi_floor` stays bounded inside configured 3D floor volumes and scale limits
+`[0.5, 1.5]`, escapes vertical mirror basins via nearest-node multi-start, prefers
+3D floor containment and 3D nearest-floor fallback (with deterministic ordering)
+over z-only floor lookup, and supports `distance_gaussian` weighting including
+uniform-weight fallback when all weights underflow to zero.
+[FilteringTests](../tests/ESPresense.Companion.Tests/FilteringTests.cs)
+checks that `filtering` Kalman settings propagate to both device and scenario Kalman
+filters on creation and across config reloads (including resetting to defaults).
 [DeviceTrackerTests](../tests/ESPresense.Companion.Tests/DeviceTrackerTests.cs)
 checks idle scheduling at zero confidence, and
 [DeviceStatePublisherTests](../tests/ESPresense.Companion.Tests/Services/DeviceStatePublisherTests.cs)

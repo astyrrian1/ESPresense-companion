@@ -47,19 +47,33 @@ public class State
 
         if (!CalibrationExclusions.From(Config?.Nodes).SetEquals(CalibrationExclusions.From(c.Nodes)))
             ResetCalibrationMetrics();
+
+        // Update Kalman filter settings before publishing Config so newly created scenarios never pair
+        // the new Config with stale KalmanSettings, then propagate to existing devices and scenarios.
+        var newKalmanSettings = KalmanFilterSettings.FromConfig(c.Filtering);
+        var kalmanChanged = !newKalmanSettings.Equals(KalmanSettings);
+        if (kalmanChanged)
+            KalmanSettings = newKalmanSettings;
+
         Config = c;
         TrackingRules = trackingRules;
         foreach (var cf in c.Floors ?? Enumerable.Empty<ConfigFloor>()) Floors.GetOrAdd(cf.GetId()).Update(c, cf);
         foreach (var cn in c.Nodes ?? Enumerable.Empty<ConfigNode>()) Nodes.GetOrAdd(cn.GetId(), a => new Node(cn.GetId(), NodeSourceType.Config)).Update(c, cn, GetFloorsByIds(cn.Floors));
 
-        // Update Kalman filter settings and propagate to all devices
-        var newKalmanSettings = KalmanFilterSettings.FromConfig(c?.Filtering);
-        if (!newKalmanSettings.Equals(KalmanSettings))
+        if (kalmanChanged)
         {
-            KalmanSettings = newKalmanSettings;
             foreach (var device in Devices.Values)
             {
                 device.KalmanFilter.Settings = KalmanSettings;
+                Scenario[] scenarios;
+                lock (device.Scenarios)
+                {
+                    scenarios = device.Scenarios.ToArray();
+                }
+                foreach (var scenario in scenarios)
+                {
+                    scenario.KalmanFilter.Settings = KalmanSettings;
+                }
             }
         }
 

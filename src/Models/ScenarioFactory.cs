@@ -73,9 +73,9 @@ public sealed class ScenarioFactory(State state, NodeTelemetryStore nts, ILogger
         {
             if (locator.PerFloor)
                 foreach (var floor in state.GetFloorsByIds(locator.Floors))
-                    yield return new Scenario(config, locator.Create(device, floor, state), floor.Name);
+                    yield return new Scenario(config, locator.Create(device, floor, state), floor.Name, state.KalmanSettings);
             else
-                yield return new Scenario(config, locator.Create(device, null, state), locator.Name);
+                yield return new Scenario(config, locator.Create(device, null, state), locator.Name, state.KalmanSettings);
         }
     }
 }

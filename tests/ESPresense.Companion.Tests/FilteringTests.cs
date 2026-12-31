@@ -166,4 +166,91 @@ filtering:
         // Smooth should be closer to 0 (the previous state)
         Assert.That(smoothResult.X, Is.LessThan(2.0));
     }
+
+    [Test]
+    public async Task TestFilteringConfigurationIsAppliedToScenariosAndUpdatedOnReload()
+    {
+        var testId = TestContext.CurrentContext.Test.ID ?? Guid.NewGuid().ToString("N");
+        var workDir = Path.Combine(TestContext.CurrentContext.WorkDirectory, $"cfg-scenario-filtering-{testId}");
+        Directory.CreateDirectory(workDir);
+
+        var initialYaml = @"
+locators:
+  multi_floor:
+    enabled: true
+filtering:
+  process_noise: 0.02
+  measurement_noise: 1.5
+  max_velocity: 0.8
+";
+        await File.WriteAllTextAsync(Path.Combine(workDir, "config.yaml"), initialYaml);
+        var configLoader = new ConfigLoader(workDir);
+        await configLoader.LoadAsync();
+
+        try
+        {
+            var mqttMock = new Mock<IMqttCoordinator>();
+            var state = new State(configLoader, new NodeTelemetryStore(mqttMock.Object));
+            var device = new Device("test_device", null, TimeSpan.FromSeconds(10));
+            device.KalmanFilter.Settings = state.KalmanSettings;
+            state.Devices[device.Id] = device;
+
+            foreach (var s in state.ScenarioFactory.Create(device))
+                device.Scenarios.Add(s);
+
+            Assert.That(device.Scenarios, Is.Not.Empty);
+            foreach (var scenario in device.Scenarios)
+            {
+                Assert.That(scenario.KalmanFilter.Settings.ProcessNoise, Is.EqualTo(0.02));
+                Assert.That(scenario.KalmanFilter.Settings.MeasurementNoise, Is.EqualTo(1.5));
+                Assert.That(scenario.KalmanFilter.Settings.MaxVelocity, Is.EqualTo(0.8));
+            }
+
+            // Reload config with updated filtering and confirm existing scenarios receive new settings
+            var updatedYaml = @"
+locators:
+  multi_floor:
+    enabled: true
+filtering:
+  process_noise: 0.05
+  measurement_noise: 2.5
+  max_velocity: 1.2
+";
+            var updatedConfig = new DeserializerBuilder().Build().Deserialize<Config>(updatedYaml);
+            state.Apply(updatedConfig);
+
+            foreach (var scenario in device.Scenarios)
+            {
+                Assert.That(scenario.KalmanFilter.Settings.ProcessNoise, Is.EqualTo(0.05));
+                Assert.That(scenario.KalmanFilter.Settings.MeasurementNoise, Is.EqualTo(2.5));
+                Assert.That(scenario.KalmanFilter.Settings.MaxVelocity, Is.EqualTo(1.2));
+            }
+
+            // Direct Scenario construction without explicit kalmanSettings also reads config.Filtering
+            var directScenario = new Scenario(updatedConfig, new StaticLocator(new Point3D(1, 2, 3)), "direct");
+            Assert.That(directScenario.KalmanFilter.Settings.ProcessNoise, Is.EqualTo(0.05));
+            Assert.That(directScenario.KalmanFilter.Settings.MeasurementNoise, Is.EqualTo(2.5));
+            Assert.That(directScenario.KalmanFilter.Settings.MaxVelocity, Is.EqualTo(1.2));
+
+            // Reloading config with filtering omitted resets existing scenarios back to Default
+            var defaultYaml = @"
+locators:
+  multi_floor:
+    enabled: true
+";
+            var defaultConfig = new DeserializerBuilder().Build().Deserialize<Config>(defaultYaml);
+            state.Apply(defaultConfig);
+
+            foreach (var scenario in device.Scenarios)
+            {
+                Assert.That(scenario.KalmanFilter.Settings, Is.EqualTo(KalmanFilterSettings.Default));
+            }
+        }
+        finally
+        {
+            await configLoader.StopAsync(CancellationToken.None);
+            if (Directory.Exists(workDir))
+                Directory.Delete(workDir, true);
+        }
+    }
 }

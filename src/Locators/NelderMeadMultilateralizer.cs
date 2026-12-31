@@ -39,9 +39,7 @@ public class NelderMeadMultilateralizer : BaseMultilateralizer
             }
             else
             {
-                var weights = nodes.Select((dn, i) => _weighting.Get(i, nodes.Length)).ToArray();
-                var weightSum = weights.Sum();
-                if (weightSum <= 0) weightSum = 1;
+                var (weights, weightSum) = WeightingFactory.ComputeWeights(_weighting, nodes);
 
                 var lowerBound = Vector<double>.Build.DenseOfArray(new[] { Floor.Bounds[0].X, Floor.Bounds[0].Y, Floor.Bounds[0].Z, 0.5 });
                 var upperBound = Vector<double>.Build.DenseOfArray(new[] { Floor.Bounds[1].X, Floor.Bounds[1].Y, Floor.Bounds[1].Z, 1.5 });
@@ -53,9 +51,15 @@ public class NelderMeadMultilateralizer : BaseMultilateralizer
                             .PointwiseMaximum(x.Subtract(upperBound))
                             .PointwiseMaximum(0)
                             .L2Norm();
-                        return (distanceFromBoundingBox > 0 ? Math.Pow(5, 1 + distanceFromBoundingBox) : 0) + Math.Pow(5 * (1 - x[3]), 2) + nodes
-                            .Select((dn, i) => new { err = Error(x, dn), weight = weights[i] })
-                            .Sum(a => a.weight * Math.Pow(a.err, 2)) / weightSum;
+                        var weightedSum = 0.0;
+                        for (var i = 0; i < nodes.Length; i++)
+                        {
+                            var w = weights[i];
+                            if (w <= 0) continue;
+                            var err = Error(x, nodes[i]);
+                            weightedSum += w * err * err;
+                        }
+                        return (distanceFromBoundingBox > 0 ? Math.Pow(5, 1 + distanceFromBoundingBox) : 0) + Math.Pow(5 * (1 - x[3]), 2) + weightedSum / weightSum;
                     });
 
                 var clampedGuess = ClampToFloorBounds(guess);
