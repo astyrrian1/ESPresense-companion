@@ -246,10 +246,13 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             var trackChanged = await CheckDeviceAsync(device);
             if (device.Track)
             {
-                if (device.Scenarios.Count == 0)
+                lock (device.Scenarios)
                 {
-                    device.KalmanFilter.Settings = state.KalmanSettings;
-                    foreach (var scenario in state.ScenarioFactory.Create(device)) device.Scenarios.Add(scenario);
+                    if (device.Scenarios.Count == 0)
+                    {
+                        device.KalmanFilter.Settings = state.KalmanSettings;
+                        foreach (var scenario in state.ScenarioFactory.Create(device)) device.Scenarios.Add(scenario);
+                    }
                 }
                 MarkForLocate(device.Id);
             }

@@ -39,16 +39,33 @@ public class MultiFloorMultilateralizer : ILocate
 
         double Error(IList<double> x, DeviceToNode dn) => (new Point3D(x[0], x[1], x[2]).DistanceTo(dn.Node!.Location)*x[3]) - dn.Distance;
         var nodes = scenario.TakeReadings(_device).OrderBy(a => a.Distance).ToArray();
-        var weights = nodes.Select((dn, i) => _weighting.Get(i, nodes.Length)).ToArray();
-        var weightSum = weights.Sum();
-        if (weightSum <= 0) weightSum = 1;
+        var (weights, weightSum) = WeightingFactory.ComputeWeights(_weighting, nodes);
+
+        var floorBoxes = SnapshotFloorBoxes(_state.Floors.Values);
 
         var obj = ObjectiveFunction.Value(x =>
         {
             scenario.ThrowIfSuperseded();
-            return Math.Pow(5*(1 - x[3]), 2) + nodes
-                .Select((dn, i) => new { err = Error(x, dn), weight = weights[i] })
-                .Sum(a => a.weight * Math.Pow(a.err, 2)) / weightSum;
+            var boundsPenalty = 0.0;
+            if (floorBoxes.Count > 0)
+            {
+                var boxDist = DistanceToFloorVolumes(x[0], x[1], x[2], floorBoxes);
+                var scaleDist = x[3] < 0.5 ? 0.5 - x[3] : (x[3] > 1.5 ? x[3] - 1.5 : 0.0);
+                var outDist = Math.Sqrt(boxDist * boxDist + scaleDist * scaleDist);
+                if (outDist > 0)
+                    boundsPenalty = Math.Pow(5, 1 + Math.Min(outDist, 200));
+            }
+
+            var weightedSum = 0.0;
+            for (var i = 0; i < nodes.Length; i++)
+            {
+                var w = weights[i];
+                if (w <= 0) continue;
+                var err = Error(x, nodes[i]);
+                weightedSum += w * err * err;
+            }
+
+            return boundsPenalty + Math.Pow(5*(1 - x[3]), 2) + weightedSum / weightSum;
         });
         var pos = nodes.Select(a => a.Node!.Location).ToList();
 
@@ -63,20 +80,84 @@ public class MultiFloorMultilateralizer : ILocate
         }
         else
         {
-            var guess = (confidence ?? 0) < 5 ? Point3D.MidPoint(pos[0], pos[1]) : scenario.Location;
+            var rawNearestSeed = SameFloor(pos[0], pos[1], floorBoxes)
+                ? Point3D.MidPoint(pos[0], pos[1])
+                : pos[0];
+            var nearestSeed = ClampToFloorVolumes(rawNearestSeed, floorBoxes);
+            var usePreviousSeed = scenario.HasPosition && (confidence ?? 0) >= 5 && IsFinite(scenario.Location);
+            var guess = usePreviousSeed
+                ? ClampToFloorVolumes(scenario.Location, floorBoxes)
+                : nearestSeed;
 
             try
             {
+                var rawScale = scenario.Scale is { } s && double.IsFinite(s) ? s : 1.0;
+                var initScale = floorBoxes.Count > 0 ? Math.Clamp(rawScale, 0.5, 1.5) : rawScale;
                 var init = Vector<double>.Build.Dense(new double[]
                 {
                     guess.X,
                     guess.Y,
                     guess.Z,
-                    scenario.Scale ?? 1.0
+                    initScale
                 });
-                var result = solver.FindMinimum(obj, init);
-                scenario.UpdateLocation(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], result.MinimizingPoint[2]));
-                scenario.Scale = result.MinimizingPoint[3];
+
+                MinimizationResult? result = null;
+                Exception? primaryEx = null;
+                try
+                {
+                    result = solver.FindMinimum(obj, init);
+                }
+                catch (Exception ex) when (ex is not ReadingsSupersededException)
+                {
+                    primaryEx = ex;
+                }
+
+                // Escape vertical mirror basins or recover from a failed primary solve when seeded
+                // from a previous fix that is far from the closest readings or on a different floor.
+                var tryAltStart = usePreviousSeed && (
+                    result == null ||
+                    !IsValidResult(result) ||
+                    guess.DistanceTo(nearestSeed) > 1.5 ||
+                    !SameFloor(guess, pos[0], floorBoxes));
+
+                if (tryAltStart)
+                {
+                    var altInit = Vector<double>.Build.Dense(new double[]
+                    {
+                        nearestSeed.X,
+                        nearestSeed.Y,
+                        nearestSeed.Z,
+                        1.0
+                    });
+                    try
+                    {
+                        var altResult = solver.FindMinimum(obj, altInit);
+                        if (IsValidResult(altResult) &&
+                            (result == null || !IsValidResult(result) ||
+                             altResult.FunctionInfoAtMinimum.Value < result.FunctionInfoAtMinimum.Value))
+                        {
+                            result = altResult;
+                        }
+                    }
+                    catch (Exception ex) when (ex is not ReadingsSupersededException)
+                    {
+                        primaryEx ??= ex;
+                    }
+                }
+
+                if (result == null || !IsValidResult(result))
+                    throw primaryEx ?? new InvalidOperationException("MultiFloor solver returned non-finite location.");
+
+                var solvedPos = new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], result.MinimizingPoint[2]);
+                var solvedScale = result.MinimizingPoint[3];
+                if (floorBoxes.Count > 0)
+                {
+                    solvedPos = ClampToFloorVolumes(solvedPos, floorBoxes);
+                    solvedScale = Math.Clamp(solvedScale, 0.5, 1.5);
+                }
+
+                scenario.UpdateLocation(solvedPos);
+                scenario.Scale = solvedScale;
                 solvedWeights = weights;
                 scenario.Fixes = pos.Count;
                 scenario.Minimum = nodes.Min(a => (double?) a.Distance);
@@ -110,7 +191,7 @@ public class MultiFloorMultilateralizer : ILocate
             {
                 confidence = 1;
                 scenario.Scale = 1;
-                scenario.UpdateLocation(guess);
+                scenario.UpdateLocation(IsFinite(guess) ? guess : nearestSeed);
                 _logger.LogError("Error finding location for {Device}: {Message}", _device, ex.Message);
             }
         }
@@ -123,13 +204,139 @@ public class MultiFloorMultilateralizer : ILocate
         if (confidence <= 0) return false;
         if (Math.Abs(scenario.Location.DistanceTo(scenario.LastLocation)) < 0.1) return false;
 
-        // The solve is unbounded in z, so it can land below the lowest floor or between floors;
-        // fall back to the floor nearest in z so the device still gets a floor (and room) for the map and HA.
-        var floors = SpatialUtils.FindFloorsAt(scenario.Location.Z, _state.Floors.Values);
+        // Prefer floors whose 3D bounding box contains the location, then floors nearest in 3D
+        // (so small vertical Kalman overshoots above a single-story wing stay on that wing's floor),
+        // falling back to z-only lookup only when no bounded floors exist.
+        var allFloors = _state.Floors.Values;
+        var floors = SpatialUtils.FindFloorsContaining(scenario.Location, allFloors);
+        if (floors.Count == 0)
+            floors = SpatialUtils.FindNearestFloors(scenario.Location, allFloors);
+        if (floors.Count == 0)
+            floors = SpatialUtils.FindFloorsAt(scenario.Location.Z, allFloors);
         var room = floors.SelectMany(a => a.Rooms.Values).FirstOrDefault(a => a.Polygon?.EnclosesPoint(scenario.Location.ToPoint2D()) ?? false);
         if (scenario.Room != room) scenario.Room = room;
         scenario.Floor = room?.Floor ?? floors.FirstOrDefault();
         _logger.LogDebug("New location {Device} {Room}@{Location}", _device, _device.Room?.Name ?? "Unknown", scenario.Location);
         return true;
+    }
+
+    private readonly record struct FloorBox(
+        Floor Floor,
+        double MinX, double MaxX,
+        double MinY, double MaxY,
+        double MinZ, double MaxZ)
+    {
+        public bool Contains(Point3D p) =>
+            p.X >= MinX && p.X <= MaxX &&
+            p.Y >= MinY && p.Y <= MaxY &&
+            p.Z >= MinZ && p.Z <= MaxZ;
+
+        public double DistanceTo(double x, double y, double z)
+        {
+            var dx = x < MinX ? MinX - x : (x > MaxX ? x - MaxX : 0.0);
+            var dy = y < MinY ? MinY - y : (y > MaxY ? y - MaxY : 0.0);
+            var dz = z < MinZ ? MinZ - z : (z > MaxZ ? z - MaxZ : 0.0);
+            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+
+    private static List<FloorBox> SnapshotFloorBoxes(IEnumerable<Floor> floors)
+    {
+        var boxes = new List<FloorBox>();
+        foreach (var floor in floors)
+        {
+            var bounds = floor.Bounds;
+            if (bounds is not { Length: >= 2 }) continue;
+            var a = bounds[0];
+            var b = bounds[1];
+            if (!IsFinite(a) || !IsFinite(b)) continue;
+            boxes.Add(new FloorBox(
+                floor,
+                Math.Min(a.X, b.X), Math.Max(a.X, b.X),
+                Math.Min(a.Y, b.Y), Math.Max(a.Y, b.Y),
+                Math.Min(a.Z, b.Z), Math.Max(a.Z, b.Z)));
+        }
+        return boxes;
+    }
+
+    private static bool IsFinite(Point3D p) =>
+        double.IsFinite(p.X) && double.IsFinite(p.Y) && double.IsFinite(p.Z);
+
+    private static bool IsValidResult(MinimizationResult result) =>
+        double.IsFinite(result.FunctionInfoAtMinimum.Value) &&
+        result.MinimizingPoint.Count >= 4 &&
+        double.IsFinite(result.MinimizingPoint[0]) &&
+        double.IsFinite(result.MinimizingPoint[1]) &&
+        double.IsFinite(result.MinimizingPoint[2]) &&
+        double.IsFinite(result.MinimizingPoint[3]);
+
+    private static double DistanceToFloorVolumes(double x, double y, double z, List<FloorBox> floorBoxes)
+    {
+        var best = double.MaxValue;
+        foreach (var box in floorBoxes)
+        {
+            var d = box.DistanceTo(x, y, z);
+            if (d < best) best = d;
+            if (best == 0.0) return 0.0;
+        }
+        return best;
+    }
+
+    private static Point3D ClampToFloorVolumes(Point3D p, List<FloorBox> floorBoxes)
+    {
+        if (floorBoxes.Count == 0 || !IsFinite(p)) return p;
+
+        var bestPoint = p;
+        var bestDistSq = double.MaxValue;
+        foreach (var box in floorBoxes)
+        {
+            var cx = Math.Clamp(p.X, box.MinX, box.MaxX);
+            var cy = Math.Clamp(p.Y, box.MinY, box.MaxY);
+            var cz = Math.Clamp(p.Z, box.MinZ, box.MaxZ);
+            var dx = p.X - cx;
+            var dy = p.Y - cy;
+            var dz = p.Z - cz;
+            var distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < bestDistSq)
+            {
+                bestDistSq = distSq;
+                bestPoint = new Point3D(cx, cy, cz);
+                if (distSq == 0.0) return p;
+            }
+        }
+        return bestPoint;
+    }
+
+    private static bool SameFloor(Point3D a, Point3D b, List<FloorBox> floorBoxes)
+    {
+        if (floorBoxes.Count == 0) return true;
+        var floorsA = MatchingFloors(a, floorBoxes);
+        var floorsB = MatchingFloors(b, floorBoxes);
+        return floorsA.Any(fa => floorsB.Contains(fa));
+    }
+
+    private static List<Floor> MatchingFloors(Point3D p, List<FloorBox> floorBoxes)
+    {
+        var containing = floorBoxes.Where(b => b.Contains(p)).Select(b => b.Floor).ToList();
+        if (containing.Count > 0) return containing;
+
+        const double tieEpsilon = 1e-9;
+        var bestDist = double.MaxValue;
+        var nearest = new List<Floor>();
+        foreach (var box in floorBoxes)
+        {
+            var d = box.DistanceTo(p.X, p.Y, p.Z);
+            if (d < bestDist - tieEpsilon)
+            {
+                bestDist = d;
+                nearest.Clear();
+                nearest.Add(box.Floor);
+            }
+            else if (Math.Abs(d - bestDist) <= tieEpsilon)
+            {
+                nearest.Add(box.Floor);
+            }
+        }
+        return nearest;
     }
 }

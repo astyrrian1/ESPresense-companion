@@ -5,12 +5,14 @@ using System.Text.Json.Serialization;
 
 namespace ESPresense.Models;
 
-public class Scenario(Config? config, ILocate locator, string? name)
+public class Scenario(Config? config, ILocate locator, string? name, KalmanFilterSettings? kalmanSettings = null)
 {
     private Config? Config { get; } = config;
     private ILocate Locator { get; } = locator;
 
-    private readonly KalmanLocation _kalmanLocation = new();
+    private readonly KalmanLocation _kalmanLocation = new(kalmanSettings ?? KalmanFilterSettings.FromConfig(config?.Filtering));
+
+    [JsonIgnore] public KalmanLocation KalmanFilter => _kalmanLocation;
 
     public bool Current => DateTime.UtcNow - LastHit < TimeSpan.FromSeconds(Config?.Timeout ?? 30);
     public int? Confidence { get; set; }
