@@ -67,7 +67,7 @@ public class FilteringTests
         // Verify defaults match the hardcoded values we replaced
         Assert.That(config.Filtering.ProcessNoise, Is.EqualTo(0.01));
         Assert.That(config.Filtering.MeasurementNoise, Is.EqualTo(0.1));
-        Assert.That(config.Filtering.MaxVelocity, Is.EqualTo(0.5));
+        Assert.That(config.Filtering.MaxVelocity, Is.EqualTo(1.5));
         Assert.That(config.Filtering.SmoothingWeight, Is.EqualTo(0.7));
         Assert.That(config.Filtering.MotionSigma, Is.EqualTo(2.0));
     }
@@ -121,6 +121,7 @@ filtering:
             Assert.That(kf.ProcessNoise, Is.EqualTo(0.123));
             Assert.That(kf.MeasurementNoise, Is.EqualTo(0.456));
             Assert.That(kf.MaxVelocity, Is.EqualTo(0.789));
+            Assert.That(device.Scenarios[0].KalmanFilter.Settings, Is.EqualTo(kf), "the scenario's filter gets the config too");
             Assert.That(device.Location?.X, Is.EqualTo(1));
         }
         finally
@@ -252,5 +253,25 @@ locators:
             if (Directory.Exists(workDir))
                 Directory.Delete(workDir, true);
         }
+    }
+
+    [Test]
+    public void TestHoldFilteringYamlDeserializationAndClone()
+    {
+        var yaml = @"
+filtering:
+  room_hold: 4.5
+  room_margin: 0.4
+  floor_hold: 7.5
+";
+        var config = new DeserializerBuilder().Build().Deserialize<Config>(yaml);
+        Assert.That(config.Filtering.RoomHold, Is.EqualTo(4.5));
+        Assert.That(config.Filtering.RoomMargin, Is.EqualTo(0.4));
+        Assert.That(config.Filtering.FloorHold, Is.EqualTo(7.5));
+
+        var cloned = config.Filtering.Clone();
+        Assert.That(cloned.RoomHold, Is.EqualTo(4.5));
+        Assert.That(cloned.RoomMargin, Is.EqualTo(0.4));
+        Assert.That(cloned.FloorHold, Is.EqualTo(7.5));
     }
 }

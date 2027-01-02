@@ -32,7 +32,12 @@ public class MultiScenarioLocator(DeviceTracker dl,
         var locationChanged = device.IsAnchored
             ? !wasAnchored || reported.Location != report.Location || FixChanged(reported.AnchorFix, report.AnchorFix)
             : wasAnchored || fusion.Moved > 0;
-        if (!await publisher.PublishAsync(device, report, locationChanged, ct)) return;
+        if (!await publisher.PublishAsync(device, report, locationChanged, ct))
+        {
+            if (fusion.HoldChanged)
+                globalEventDispatcher.OnDeviceChanged(device, false);
+            return;
+        }
 
         globalEventDispatcher.OnDeviceChanged(device, false);
         if (!device.IsAnchored && report.Location != null)

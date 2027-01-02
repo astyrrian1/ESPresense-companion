@@ -47,7 +47,10 @@ public sealed record DeviceReport(
         if (fusion.Best is not { } best)
             return new DeviceReport(NotHome, null, null, null, null, null, null, null, null);
 
-        return Build(best.Room?.Name ?? best.Floor?.Name ?? NotHome, device.CalculatedLocation ?? new Point3D(),
+        var hold = device.Hold.Current;
+        var reportedRoom = hold.IsHeld ? hold.Room : best.Room;
+        var reportedFloor = hold.IsHeld ? hold.Floor : best.Floor;
+        return Build(reportedRoom?.Name ?? reportedFloor?.Name ?? NotHome, device.CalculatedLocation ?? new Point3D(),
             best.Confidence, best.Fixes, best.Name, device.LastSeen, gps);
     }
 
