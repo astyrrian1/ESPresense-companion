@@ -1,4 +1,3 @@
-using ESPresense.Utils;
 using ESPresense.Extensions;
 using ESPresense.Services;
 using ESPresense.Locators;
@@ -128,8 +127,9 @@ public sealed record DeviceExplanation(
         if (floors.Length > 1 && floors[0].Probability - floors[1].Probability < CloseFloorRace)
             hints.Add($"The floor race is close: {floors[0].Floor.Name} {floors[0].Probability * 100:F0}%, {floors[1].Floor.Name} {floors[1].Probability * 100:F0}%.");
 
-        if (!device.IsAnchored && device.Hold.Challenger is { } challenger && device.Hold.ChallengerSince is { } since)
-            hints.Add($"Holding {device.Room?.Name ?? device.Floor?.Name ?? "the current place"}: {challenger} has led for {(DateTime.UtcNow - since).TotalSeconds:F1} s, and has to keep the lead before the reported place switches.");
+        var hold = device.Hold.Current;
+        if (!device.IsAnchored && hold.Challenger is { } challenger && hold.ChallengerSince is { } since)
+            hints.Add($"Holding {device.Room?.Name ?? device.Floor?.Name ?? "the current place"}: {challenger} has led for {Math.Max(0, (DateTime.UtcNow - since).TotalSeconds):F1} s, and has to keep the lead before the reported place switches.");
 
         if (!device.IsAnchored)
         {
@@ -137,8 +137,13 @@ public sealed record DeviceExplanation(
                 hints.Add($"The position isn't inside any room. The nearest is {nearest.Name} at {room.NearestOtherDistance:F1} m.");
             else if (room is { Snapped: true, Room: { } nearestRoom })
                 hints.Add($"The position isn't inside any room, so it takes the nearest: {nearestRoom.Name}, {room.DistanceToEdge:F1} m away.");
-            else if (room.Room is { } current && !room.Inside && best != null && device.Hold.Challenger == null)
-                hints.Add($"The position is just outside {current.Name}, within the room margin, so {current.Name} is kept.");
+            else if (room.Room is { } current && !room.Inside && best != null && hold.Challenger == null)
+            {
+                if (device.BestScenario?.Room != device.Room)
+                    hints.Add($"The position is just outside {current.Name}, within the room margin, so {current.Name} is kept.");
+                else
+                    hints.Add($"The position has drifted outside {current.Name}, but the room only updates after a move of 10 cm.");
+            }
             else if (room is { Inside: true, DistanceToEdge: < NearWall, NearestOtherRoom: { } next, NearestOtherDistance: < 2 * NearWall })
                 hints.Add($"Only {room.DistanceToEdge:F1} m from {room.Room?.Name}'s wall, next to {next.Name}, so the room may flip.");
         }
@@ -249,9 +254,19 @@ public sealed record DeviceExplanation(
             : null;
 
         var distanceToEdge = at is { } e && room?.Polygon is not null ? SpatialUtils.DistanceToEdge(room.Polygon, e) : (double?)null;
+        var hold = device.Hold.Current;
         var inNoRoom = at is { } o && !(floor?.Rooms.Values.Any(r => r.Polygon?.EnclosesPoint(o) ?? false) ?? false);
-        // NearestNode picks its room from the node, not from how far away the room is
-        var snapped = !device.IsAnchored && best is { IsNearestNode: false } && inNoRoom && distanceToEdge <= room?.Floor?.RoomSnapDistance;
+        var snapLimit = room?.Floor?.RoomSnapDistance ?? 0;
+        // NearestNode picks its room from the node, not from how far away the room is; a LocationHold-held
+        // room or disabled snapping (0) must never be misclassified as snapped.
+        var snapped = !device.IsAnchored
+            && best is { IsNearestNode: false }
+            && best.Room == room
+            && hold.Challenger == null
+            && inNoRoom
+            && snapLimit > 0
+            && distanceToEdge <= snapLimit
+            && (nearest == null || distanceToEdge <= nearest.Value.distance);
 
         return new ExplainedRoom(
             Place(room), inside,

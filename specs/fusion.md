@@ -108,31 +108,44 @@ advertised in retained MQTT attributes.
 
 ## Filtering and accuracy
 
-The highest-confidence eligible scenario supplies the device Kalman measurement.
-Track whether a scenario has produced a position explicitly: the origin can be a
-real position, and confidence zero can accompany an established placement. A sparse
-cold start must not seed the filter with the default origin and pull the first real
-positions toward a point never measured.
+The highest-confidence eligible scenario that produced a fit on this pass (`FitAt >= now`)
+supplies its raw unfiltered `Fit` to the device Kalman filter so fixes are smoothed once
+rather than twice (avoiding double-Kalman walking lag). Track whether a scenario has
+produced a position explicitly: the origin can be a real position, and confidence zero can
+accompany an established placement. A sparse cold start must not seed the filter with the
+default origin and pull the first real positions toward a point never measured.
 Motion consistency weights eligible confidence before probability smoothing.
-The Kalman measurement noise starts from configuration and increases for implausible
-movement. Apply the configured `filtering` Kalman settings (`process_noise`,
-`measurement_noise`, `max_velocity`) to both each device's Kalman filter and each
-scenario's Kalman filter on creation and config reload, so reported room/floor
-assignment and device coordinates smooth under the same filter configuration
-instead of diverging across a hardcoded scenario default (`0.1`) and a configured
-device filter.
+The Kalman filter starts from configured `filtering` settings (`process_noise`,
+`measurement_noise`, `max_velocity`, default `1.5` m/s), gates implausible movement
+against the constant-velocity prediction (capping prediction steps at 10 s and resetting
+after gaps over 30 s), and applies those settings to both device and scenario Kalman
+filters on creation and config reload.
+
+`MultiFloorMultilateralizer` combines configured node weights with bounded range precision
+`1 / max(1, distance² + variance)` (`#1933`), constrains fits to configured 3D floor
+volumes and scale `[0.5, 1.5]`, and compares the primary fit against both nearest-node
+multi-start and vertical reflection about the closest node using forked objectives so
+vertical mirror basins do not trap the solver.
 
 Confidence is not measurement covariance. Weighting fixes by their total inaccuracy
 requires calibrated positional uncertainty that accounts for ranging error and node
 geometry. Keep these distinctions when changing filtering or introducing
 quality-based fallback.
 
-## Room assignment
+## Room assignment and hold
 
-Use the room outlines on the selected floor. In the example, (8, 12) falls
-in Den downstairs and Office upstairs. The walkway from Master to the front
-stairs belongs to Upstairs Hall. Leave the open space above the foyer
-unassigned so a position there does not put a device on the walkway.
+Use the room outlines on the selected floor. When a fix lands outside every room on the
+floor, assign the nearest room within `locators.room_snap_distance` (default `1.0` m;
+`0` disables snapping) while leaving the solved coordinates untouched (`#1814`).
+In the example, (8, 12) falls in Den downstairs and Office upstairs. The walkway from
+Master to the front stairs belongs to Upstairs Hall. Leave the open space above the
+foyer unassigned so a position there does not put a device on the walkway.
+
+Hold the reported floor and room via `LocationHold` (`#1830`, `#1827`) until a challenger
+earns the switch: a challenger room must stay outside `filtering.room_margin` (default
+`0.25` m) and hold for `filtering.room_hold` seconds (default `3`), and a challenger floor
+must hold for `filtering.floor_hold` seconds (default `5`). Both `Device` and
+`DeviceReport` publish the held floor and room; going away or anchoring resets the hold.
 
 ## Verification
 
@@ -152,8 +165,8 @@ checks that zero to three readings preserve placement without producing a new fi
 that `multi_floor` stays bounded inside configured 3D floor volumes and scale limits
 `[0.5, 1.5]`, escapes vertical mirror basins via nearest-node multi-start, prefers
 3D floor containment and 3D nearest-floor fallback (with deterministic ordering)
-over z-only floor lookup, and supports `distance_gaussian` weighting including
-uniform-weight fallback when all weights underflow to zero.
+over z-only floor lookup, and supports `distance_gaussian` weighting alongside range-precision weighting
+including range-precision fallback when all configured weights underflow to zero.
 [FilteringTests](../tests/ESPresense.Companion.Tests/FilteringTests.cs)
 checks that `filtering` Kalman settings propagate to both device and scenario Kalman
 filters on creation and across config reloads (including resetting to defaults).

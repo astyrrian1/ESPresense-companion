@@ -18,7 +18,11 @@ public class ScenarioFactoryTests
     public async Task EveryLocatorConfigSection_HasExactlyOneDescriptor()
     {
         await using var fx = await YamlStateFixture.LoadAsync("timeout: 30\n");
-        var sections = typeof(ConfigLocators).GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(p => p.Name).ToList();
+        var sections = typeof(ConfigLocators)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.PropertyType.IsClass)
+            .Select(p => p.Name)
+            .ToList();
         var descriptors = fx.State.ScenarioFactory.All(AllEnabled()).Select(d => d.Name).ToList();
 
         Assert.That(descriptors, Is.Unique);

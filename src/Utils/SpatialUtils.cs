@@ -178,7 +178,8 @@ public static class SpatialUtils
             if (maxDistance <= 0) continue;
 
             var distance = DistanceToEdge(polygon, point);
-            if (!(distance <= nearestDistance)) continue; // written so a NaN fix never gets a room
+            var better = nearest == null ? distance <= maxDistance : distance < nearestDistance;
+            if (!better) continue; // written so a NaN fix never gets a room and ties preserve floor order
             nearestDistance = distance;
             nearest = room;
         }

@@ -254,4 +254,24 @@ locators:
                 Directory.Delete(workDir, true);
         }
     }
+
+    [Test]
+    public void TestHoldFilteringYamlDeserializationAndClone()
+    {
+        var yaml = @"
+filtering:
+  room_hold: 4.5
+  room_margin: 0.4
+  floor_hold: 7.5
+";
+        var config = new DeserializerBuilder().Build().Deserialize<Config>(yaml);
+        Assert.That(config.Filtering.RoomHold, Is.EqualTo(4.5));
+        Assert.That(config.Filtering.RoomMargin, Is.EqualTo(0.4));
+        Assert.That(config.Filtering.FloorHold, Is.EqualTo(7.5));
+
+        var cloned = config.Filtering.Clone();
+        Assert.That(cloned.RoomHold, Is.EqualTo(4.5));
+        Assert.That(cloned.RoomMargin, Is.EqualTo(0.4));
+        Assert.That(cloned.FloorHold, Is.EqualTo(7.5));
+    }
 }

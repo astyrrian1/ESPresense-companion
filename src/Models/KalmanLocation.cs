@@ -47,7 +47,7 @@ public class KalmanLocation
         var now = DateTime.UtcNow;
         var settings = Settings;
         var dt = _lastLocationUpdate.HasValue
-            ? Math.Min((now - _lastLocationUpdate.Value).TotalSeconds, MaxPredictSeconds)
+            ? Math.Clamp((now - _lastLocationUpdate.Value).TotalSeconds, 0, MaxPredictSeconds)
             : 0.1; // Default to 100ms if no previous update
 
         // Create state transition matrix and process noise matrix

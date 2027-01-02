@@ -48,6 +48,9 @@ public class Scenario(Config? config, ILocate locator, string? name, KalmanFilte
     /// <summary>When <see cref="Fit"/> was last set; a pass that found no fix leaves it alone</summary>
     [JsonIgnore] public DateTime? FitAt { get; private set; }
 
+    /// <summary>Monotonically incremented each time <see cref="Fit"/> is set, immune to clock granularity or NTP steps.</summary>
+    [JsonIgnore] internal long FitVersion { get; private set; }
+
     /// <summary>
     /// What the latest locator pass used; replaced whole so a reader never sees half a pass
     /// </summary>
@@ -133,6 +136,7 @@ public class Scenario(Config? config, ILocate locator, string? name, KalmanFilte
         LastLocation = Location;
         Fit = newLocation;
         FitAt = DateTime.UtcNow;
+        FitVersion++;
 
         // Use the KalmanLocation to get a filtered position
         _kalmanLocation.Update(newLocation);
@@ -145,6 +149,7 @@ public class Scenario(Config? config, ILocate locator, string? name, KalmanFilte
         LastLocation = newLocation;
         Fit = newLocation;
         FitAt = DateTime.UtcNow;
+        FitVersion++;
         _kalmanLocation.Reset(newLocation);
     }
 }

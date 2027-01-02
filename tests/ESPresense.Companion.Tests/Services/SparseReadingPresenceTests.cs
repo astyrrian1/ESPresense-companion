@@ -254,6 +254,11 @@ public class SparseReadingPresenceTests
         public static async Task<Harness> StartAsync(string locator, bool nearestNode = false)
         {
             var fx = await YamlStateFixture.LoadAsync(Yaml(locator, nearestNode));
+            // These tests verify immediate 3->4->3 scenario eligibility handoff on consecutive ticks
+            // without waiting out LocationHold's wall-clock room/floor hold windows.
+            fx.State.Config!.Filtering.RoomHold = 0;
+            fx.State.Config.Filtering.FloorHold = 0;
+            fx.State.Config.Filtering.RoomMargin = 0;
             var supervisor = new SupervisorConfigLoader(NullLogger<SupervisorConfigLoader>.Instance);
             var mqtt = new Mock<MqttCoordinator>(fx.Loader, NullLogger<MqttCoordinator>.Instance, new MqttNetLogger(), supervisor);
             var tracker = new DeviceTracker(fx.State, mqtt.Object, new TelemetryService(mqtt.Object), new GlobalEventDispatcher(),

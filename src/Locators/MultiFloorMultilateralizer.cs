@@ -250,7 +250,7 @@ public class MultiFloorMultilateralizer : ILocate
         var room = SpatialUtils.FindRoomNearest(scenario.Location, floors.SelectMany(a => a.Rooms.Values), snapDistance);
         if (scenario.Room != room) scenario.Room = room;
         scenario.Floor = room?.Floor ?? floors.FirstOrDefault();
-        _logger.LogDebug("New location {Device} {Room}@{Location}", _device, _device.Room?.Name ?? "Unknown", scenario.Location);
+        _logger.LogDebug("New location {Device} {Room}@{Location}", _device, scenario.Room?.Name ?? "Unknown", scenario.Location);
         return true;
     }
 

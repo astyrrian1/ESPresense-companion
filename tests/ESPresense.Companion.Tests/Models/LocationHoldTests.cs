@@ -180,4 +180,59 @@ public class LocationHoldTests
         Assert.That(hold.Update(_upper, _landing, new Point3D(5, 2, 4), At(1), Defaults), Is.True);
         Assert.That(hold.Room, Is.SameAs(_landing));
     }
+
+    [Test]
+    public void DeviceReport_PublishesHeldRoomWhileChallengerIsPending()
+    {
+        var device = new Device("test", null, TimeSpan.FromSeconds(30));
+        var best = new Scenario(null, Moq.Mock.Of<ESPresense.Locators.ILocate>(), "MultiFloor")
+        {
+            Floor = _ground,
+            Room = _kitchen,
+            Confidence = 80,
+            Fixes = 5
+        };
+        best.ResetLocation(new Point3D(2, 2, 1));
+        device.BestScenario = best;
+        device.Hold.Update(_ground, _kitchen, best.Location, At(0), Defaults);
+
+        // Challenger leads briefly (1s < 3s RoomHold): DeviceReport must still report held Kitchen, not Hall
+        best.Room = _hall;
+        best.ResetLocation(new Point3D(5, 2, 1));
+        device.Hold.Update(_ground, _hall, best.Location, At(1), Defaults);
+
+        var pendingReport = DeviceReport.From(device, new ESPresense.Services.FusionResult(best, 1, true), null);
+        Assert.That(pendingReport.State, Is.EqualTo("Kitchen"));
+
+        // Once challenger holds past RoomHold (4s >= 3s): DeviceReport switches to Hall
+        device.Hold.Update(_ground, _hall, best.Location, At(4), Defaults);
+        var switchedReport = DeviceReport.From(device, new ESPresense.Services.FusionResult(best, 1, true), null);
+        Assert.That(switchedReport.State, Is.EqualTo("Hall"));
+    }
+
+    [Test]
+    public void InitialNullFloorAndRoom_UpgradesImmediatelyWhenPlaceArrives()
+    {
+        var hold = new LocationHold();
+        hold.Update(null, null, new Point3D(0, 0, 0), At(0), Defaults);
+        Assert.That(hold.Floor, Is.Null);
+        Assert.That(hold.Room, Is.Null);
+
+        // 1s < 5s FloorHold, yet initial (null, null) must not hold back a real floor/room
+        Assert.That(hold.Update(_ground, _kitchen, new Point3D(2, 2, 1), At(1), Defaults), Is.True);
+        Assert.That(hold.Floor, Is.SameAs(_ground));
+        Assert.That(hold.Room, Is.SameAs(_kitchen));
+    }
+
+    [Test]
+    public void BackwardClockJump_DoesNotStretchRoomHold()
+    {
+        var hold = new LocationHold();
+        hold.Update(_ground, _kitchen, new Point3D(2, 2, 1), At(10), Defaults);
+        hold.Update(_ground, _hall, new Point3D(5, 2, 1), At(11), Defaults);
+        // Clock jumps back 5s (e.g. NTP correction): challenge rebases to t=6 instead of waiting until t=14
+        Assert.That(hold.Update(_ground, _hall, new Point3D(5, 2, 1), At(6), Defaults), Is.False);
+        Assert.That(hold.Update(_ground, _hall, new Point3D(5, 2, 1), At(9), Defaults), Is.True);
+        Assert.That(hold.Room, Is.SameAs(_hall));
+    }
 }
